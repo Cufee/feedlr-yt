@@ -197,10 +197,10 @@ func TestProgressiveFailureRetainsSegmentsAndRetriesOnlyFailedCore(t *testing.T)
 
 func TestProgressiveCrossCoreAdWaitsForBothScansAndJoinsOnlyNearbyAds(t *testing.T) {
 	// Published ads from one recording join only when the gap is under a minute.
-	if s := progressiveCrossCoreAdStatus(t, segmentAdMergeGapMS-1); len(s.Segments) != 1 || s.Segments[0].StartMS != podcastChunkMS-10000 || s.Segments[0].EndMS != podcastChunkMS+segmentAdMergeGapMS+9799 {
+	if s := progressiveCrossCoreAdStatus(t, segmentMergeGapMS-1); len(s.Segments) != 1 || s.Segments[0].StartMS != podcastChunkMS-10000 || s.Segments[0].EndMS != podcastChunkMS+segmentMergeGapMS+9799 {
 		t.Fatalf("nearby ads not joined %+v", s)
 	}
-	if s := progressiveCrossCoreAdStatus(t, segmentAdMergeGapMS); len(s.Segments) != 2 || s.Segments[0].EndMS != podcastChunkMS-100 || s.Segments[1].StartMS != podcastChunkMS+segmentAdMergeGapMS-100 {
+	if s := progressiveCrossCoreAdStatus(t, segmentMergeGapMS); len(s.Segments) != 2 || s.Segments[0].EndMS != podcastChunkMS-100 || s.Segments[1].StartMS != podcastChunkMS+segmentMergeGapMS-100 {
 		t.Fatalf("audible gap lost %+v", s)
 	}
 }

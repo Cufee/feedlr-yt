@@ -23,7 +23,7 @@ const (
 	segmentWorkers         = 4
 	segmentPack            = 4
 	segmentMaxCalls        = 256
-	segmentAdMergeGapMS    = 60_000
+	segmentMergeGapMS      = 60_000
 )
 
 type segmentCompleter interface {
@@ -520,18 +520,16 @@ func segmentDuration(segments []database.PodcastSegment) int {
 	return total
 }
 
-// mergePodcastSegments joins overlapping or touching segments. Sponsor segments
-// whose gap is less than adGapMS also join; pass 0 to keep every audible gap.
-func mergePodcastSegments(segments []database.PodcastSegment, adGapMS int) []database.PodcastSegment {
+// mergePodcastSegments joins overlapping or touching segments of one category,
+// whatever their brand or text, and also those less than gapMS apart; pass 0 to
+// keep every audible gap. A joined segment keeps its first segment's details.
+func mergePodcastSegments(segments []database.PodcastSegment, gapMS int) []database.PodcastSegment {
 	// Merge within categories first so an interleaved category cannot prevent
-	// deduplication. Never merge different advertisers.
+	// deduplication.
 	sort.Slice(segments, func(i, j int) bool {
 		a, b := segments[i], segments[j]
 		if a.Category != b.Category {
 			return a.Category < b.Category
-		}
-		if a.Brand != b.Brand {
-			return a.Brand < b.Brand
 		}
 		return a.StartMS < b.StartMS
 	})
@@ -540,7 +538,7 @@ func mergePodcastSegments(segments []database.PodcastSegment, adGapMS int) []dat
 		if len(merged) > 0 {
 			last := &merged[len(merged)-1]
 			gap := s.StartMS - last.EndMS
-			if last.Category == s.Category && last.Brand == s.Brand && (gap <= 0 || s.Category == "sponsor" && gap < adGapMS) {
+			if last.Category == s.Category && (gap <= 0 || gap < gapMS) {
 				if s.EndMS > last.EndMS {
 					last.EndMS, last.EndCue, last.EndText = s.EndMS, s.EndCue, s.EndText
 				}

@@ -331,20 +331,19 @@ func TestMergeSegmentsPreservesEndpointsAndGaps(t *testing.T) {
 	}
 }
 
-func TestMergeSegmentsJoinsAdsLessThanAMinuteApart(t *testing.T) {
+func TestMergeSegmentsJoinsSameCategoryLessThanAMinuteApart(t *testing.T) {
 	got := mergePodcastSegments([]database.PodcastSegment{
-		// Each link is 59.999s apart, so the whole 150s chain joins.
+		// Each link is 59.999s apart, so the whole 150s chain joins across brands.
 		{Category: "sponsor", Brand: "Acme", StartMS: 239_999, EndMS: 250_000, StartCue: 5, EndCue: 5, EndText: "chain end"},
-		{Category: "sponsor", Brand: "Acme", StartMS: 100_000, EndMS: 110_000, StartCue: 1, EndCue: 1, StartText: "chain start"},
+		{Category: "sponsor", Brand: "Globex", StartMS: 100_000, EndMS: 110_000, StartCue: 1, EndCue: 1, StartText: "chain start"},
 		{Category: "sponsor", Brand: "Acme", StartMS: 169_999, EndMS: 180_000, StartCue: 3, EndCue: 3},
 		// Exactly 60s after the chain ends stays separate.
 		{Category: "sponsor", Brand: "Acme", StartMS: 310_000, EndMS: 320_000, StartCue: 7, EndCue: 7},
-		// Another advertiser or a non-ad category keeps its gap.
-		{Category: "sponsor", Brand: "Globex", StartMS: 50_000, EndMS: 60_000},
-		{Category: "selfpromo", StartMS: 400_000, EndMS: 410_000},
-		{Category: "selfpromo", StartMS: 420_000, EndMS: 430_000},
-	}, segmentAdMergeGapMS)
-	want := [][2]int{{50_000, 60_000}, {100_000, 250_000}, {310_000, 320_000}, {400_000, 410_000}, {420_000, 430_000}}
+		// Other categories join among themselves, never into a nearby sponsor.
+		{Category: "selfpromo", StartMS: 120_000, EndMS: 130_000},
+		{Category: "selfpromo", StartMS: 189_999, EndMS: 200_000},
+	}, segmentMergeGapMS)
+	want := [][2]int{{100_000, 250_000}, {120_000, 200_000}, {310_000, 320_000}}
 	if len(got) != len(want) {
 		t.Fatalf("unexpected merge: %+v", got)
 	}
@@ -353,7 +352,7 @@ func TestMergeSegmentsJoinsAdsLessThanAMinuteApart(t *testing.T) {
 			t.Fatalf("segment %d: got %+v, want %v", i, got[i], w)
 		}
 	}
-	if chain := got[1]; chain.StartCue != 1 || chain.StartText != "chain start" || chain.EndCue != 5 || chain.EndText != "chain end" {
+	if chain := got[0]; chain.StartCue != 1 || chain.StartText != "chain start" || chain.EndCue != 5 || chain.EndText != "chain end" {
 		t.Fatalf("chain lost its outer endpoints: %+v", chain)
 	}
 }

@@ -474,7 +474,7 @@ func (p *podcastProcessor) processProgressive(parent context.Context, job databa
 				}
 			}
 		}
-		all = mergePodcastSegments(all, segmentAdMergeGapMS)
+		all = mergePodcastSegments(all, segmentMergeGapMS)
 		data, _ := json.Marshal(all)
 		hash := podcastSHA256(data)
 		if hash == lastPublished {
