@@ -318,7 +318,7 @@ func (p *podcastProcessor) scanProgressiveCore(ctx context.Context, source podca
 				for _, piece := range pieces {
 					segments = append(segments, piece.Segments...)
 				}
-				e = p.db.CompletePodcastSegmentAnalysis(ctx, analysis.ID, database.PodcastSegmentReady, "", mergePodcastSegments(segments))
+				e = p.db.CompletePodcastSegmentAnalysis(ctx, analysis.ID, database.PodcastSegmentReady, "", mergePodcastSegments(segments, 0))
 			}
 		}
 		err = e
@@ -474,7 +474,7 @@ func (p *podcastProcessor) processProgressive(parent context.Context, job databa
 				}
 			}
 		}
-		all = mergePodcastSegments(all)
+		all = mergePodcastSegments(all, segmentAdMergeGapMS)
 		data, _ := json.Marshal(all)
 		hash := podcastSHA256(data)
 		if hash == lastPublished {

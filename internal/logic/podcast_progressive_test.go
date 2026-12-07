@@ -195,14 +195,25 @@ func TestProgressiveFailureRetainsSegmentsAndRetriesOnlyFailedCore(t *testing.T)
 	}
 }
 
-func TestProgressiveCrossCoreAdWaitsForBothScansAndPreservesGap(t *testing.T) {
+func TestProgressiveCrossCoreAdWaitsForBothScansAndJoinsOnlyNearbyAds(t *testing.T) {
+	// Published ads from one recording join only when the gap is under a minute.
+	if s := progressiveCrossCoreAdStatus(t, segmentAdMergeGapMS-1); len(s.Segments) != 1 || s.Segments[0].StartMS != podcastChunkMS-10000 || s.Segments[0].EndMS != podcastChunkMS+segmentAdMergeGapMS+9799 {
+		t.Fatalf("nearby ads not joined %+v", s)
+	}
+	if s := progressiveCrossCoreAdStatus(t, segmentAdMergeGapMS); len(s.Segments) != 2 || s.Segments[0].EndMS != podcastChunkMS-100 || s.Segments[1].StartMS != podcastChunkMS+segmentAdMergeGapMS-100 {
+		t.Fatalf("audible gap lost %+v", s)
+	}
+}
+
+func progressiveCrossCoreAdStatus(t *testing.T, gap int) PodcastSegmentStatus {
+	t.Helper()
 	t.Setenv("PODCAST_TRANSCRIPTION_ENABLED", "true")
 	db := podcastLogicFixture(t)
 	chunks, content := progressiveFixtureChunks(t, 2)
 	chunks[0].Cues[0].StartMS = podcastChunkMS - 10000
 	chunks[0].Cues[0].EndMS = podcastChunkMS - 100
-	chunks[1].Cues[0].StartMS = podcastChunkMS + 100
-	chunks[1].Cues[0].EndMS = podcastChunkMS + 10000
+	chunks[1].Cues[0].StartMS = podcastChunkMS - 100 + gap
+	chunks[1].Cues[0].EndMS = chunks[1].Cues[0].StartMS + 9900
 	content.CuesJSON, _ = json.Marshal([]transcriptCue{chunks[0].Cues[0], chunks[1].Cues[0]})
 	release := make(chan struct{})
 	firstFinished := make(chan struct{})
@@ -249,10 +260,7 @@ func TestProgressiveCrossCoreAdWaitsForBothScansAndPreservesGap(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("job stalled")
 	}
-	status = awaitProgressiveStatus(t, db, func(s PodcastSegmentStatus) bool { return s.Status == "ready" })
-	if len(status.Segments) != 2 || status.Segments[0].EndMS != podcastChunkMS-100 || status.Segments[1].StartMS != podcastChunkMS+100 {
-		t.Fatalf("audible gap lost %+v", status)
-	}
+	return awaitProgressiveStatus(t, db, func(s PodcastSegmentStatus) bool { return s.Status == "ready" })
 }
 
 func TestProgressiveExpandsBeyondNeighborsAndReusesExpandedCache(t *testing.T) {

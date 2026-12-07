@@ -23,6 +23,7 @@ const (
 	segmentWorkers         = 4
 	segmentPack            = 4
 	segmentMaxCalls        = 256
+	segmentAdMergeGapMS    = 60_000
 )
 
 type segmentCompleter interface {
@@ -220,7 +221,7 @@ func (d *segmentDetector) detect(ctx context.Context) ([]database.PodcastSegment
 	for _, batch := range confirmed {
 		skips = append(skips, batch...)
 	}
-	return mergePodcastSegments(skips), nil
+	return mergePodcastSegments(skips, 0), nil
 }
 
 func (d *segmentDetector) review(ctx context.Context, windows []segmentWindow, prompt, effort string, sponsorOnly bool, round int) ([]groundedSegment, error) {
@@ -491,7 +492,7 @@ func (d *segmentDetector) supportedInteriors(final groundedSegment, proposals []
 	for _, s := range merged {
 		skips = append(skips, d.interior(s)...)
 	}
-	return mergePodcastSegments(skips)
+	return mergePodcastSegments(skips, 0)
 }
 
 func sponsorRegions(proposals []groundedSegment) [][2]int {
@@ -519,9 +520,11 @@ func segmentDuration(segments []database.PodcastSegment) int {
 	return total
 }
 
-func mergePodcastSegments(segments []database.PodcastSegment) []database.PodcastSegment {
+// mergePodcastSegments joins overlapping or touching segments. Sponsor segments
+// whose gap is less than adGapMS also join; pass 0 to keep every audible gap.
+func mergePodcastSegments(segments []database.PodcastSegment, adGapMS int) []database.PodcastSegment {
 	// Merge within categories first so an interleaved category cannot prevent
-	// deduplication. Never merge across an audible gap or different advertisers.
+	// deduplication. Never merge different advertisers.
 	sort.Slice(segments, func(i, j int) bool {
 		a, b := segments[i], segments[j]
 		if a.Category != b.Category {
@@ -536,7 +539,8 @@ func mergePodcastSegments(segments []database.PodcastSegment) []database.Podcast
 	for _, s := range segments {
 		if len(merged) > 0 {
 			last := &merged[len(merged)-1]
-			if last.Category == s.Category && last.Brand == s.Brand && s.StartMS <= last.EndMS {
+			gap := s.StartMS - last.EndMS
+			if last.Category == s.Category && last.Brand == s.Brand && (gap <= 0 || s.Category == "sponsor" && gap < adGapMS) {
 				if s.EndMS > last.EndMS {
 					last.EndMS, last.EndCue, last.EndText = s.EndMS, s.EndCue, s.EndText
 				}
