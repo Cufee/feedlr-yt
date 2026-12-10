@@ -1,5 +1,5 @@
-// Package playback resolves videos with yt-dlp into user-bound, short-lived
-// same-origin DASH sessions. It never exposes extraction URLs to clients.
+// Package playback resolves videos through YouTube's player API into
+// user-bound, short-lived same-origin DASH sessions. It never exposes extraction URLs to clients.
 package playback
 
 import (
@@ -33,11 +33,10 @@ var (
 )
 
 type Config struct {
-	// YTDLP prints yt-dlp's live_status and formats for a video ID as JSON;
-	// see RunYTDLP. Native playback is unconfigured without it.
-	YTDLP       func(context.Context, string) ([]byte, error)
 	ForceIframe bool
-	HTTPClient  *http.Client
+	// HTTPClient reaches googlevideo; APIClient reaches YouTube's player API.
+	HTTPClient *http.Client
+	APIClient  *http.Client
 	// Observe must be safe for concurrent calls; events and reasons are bounded.
 	Observe func(event, reason string)
 }
@@ -62,7 +61,8 @@ type session struct {
 }
 type Service struct {
 	config       Config
-	ytdlp        func(context.Context, string) ([]byte, error)
+	api          *http.Client
+	visitor      visitor
 	client       *http.Client
 	ctx          context.Context
 	cancel       context.CancelFunc
@@ -75,17 +75,17 @@ type Service struct {
 	mediaCount   int
 	flight       singleflight.Group
 	// extracted keeps each video's resolution while its URLs stay usable, so
-	// reopening a video or renewing a session skips yt-dlp and YouTube's
-	// available_at delay.
+	// reopening a video or renewing a session skips asking YouTube again.
 	extracted   map[string]*resolved
 	extractions chan struct{}
 	health      healthState
 }
 
 func New(config Config) (*Service, error) {
-	// Each yt-dlp extraction runs Python and Deno for about 3 seconds and
-	// peaks near 300 MiB, so viewers share two at a time.
-	s := &Service{config: config, ytdlp: config.YTDLP, now: time.Now, sessions: map[string]*session{}, extracted: map[string]*resolved{}, resolving: map[string]int{}, media: map[string]int{}, extractions: make(chan struct{}, 2)}
+	s := &Service{config: config, api: config.APIClient, now: time.Now, sessions: map[string]*session{}, extracted: map[string]*resolved{}, resolving: map[string]int{}, media: map[string]int{}, extractions: make(chan struct{}, 8)}
+	if s.api == nil {
+		s.api = &http.Client{Timeout: 10 * time.Second}
+	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	if config.HTTPClient != nil {
 		c := *config.HTTPClient
@@ -126,9 +126,6 @@ func (s *Service) resolve(ctx context.Context, userID, videoID string, audioOnly
 	}
 	if s.config.ForceIframe {
 		return s.fallback("disabled")
-	}
-	if s.ytdlp == nil {
-		return s.fallback("unconfigured")
 	}
 	if !videoIDPattern.MatchString(videoID) {
 		return s.fallback("invalid_video")
@@ -223,9 +220,9 @@ func (s *Service) resolve(ctx context.Context, userID, videoID string, audioOnly
 	return Result{Mode: "native", Reason: "ready", ManifestURL: "/api/playback/" + id + "/manifest.mpd", ExpiresAt: r.ExpiresAt, Qualities: qualities, AudioOnly: audioOnly}
 }
 
-// ResolveTimeout bounds one resolution: yt-dlp extraction (about 3 to 5
-// seconds), googlevideo's available_at delay, and reading stream headers.
-const ResolveTimeout = 20 * time.Second
+// ResolveTimeout bounds one resolution: a visitor id and a player request,
+// usually together under half a second.
+const ResolveTimeout = 8 * time.Second
 
 // cacheMargin keeps a cached resolution only while a new session from it
 // still lasts long enough to be worth playing before renewal.
@@ -234,7 +231,7 @@ const cacheMargin = 30 * time.Minute
 // Prefetch starts resolving a video for a signed-in viewer without creating a
 // session, so a following Resolve finds it cached or already in flight.
 func (s *Service) Prefetch(userID, videoID string) {
-	if userID == "" || s.config.ForceIframe || s.ytdlp == nil || !videoIDPattern.MatchString(videoID) {
+	if userID == "" || s.config.ForceIframe || !videoIDPattern.MatchString(videoID) {
 		return
 	}
 	go s.flight.DoChan(videoID, func() (any, error) { return s.extractShared(videoID) })
@@ -274,15 +271,13 @@ func (s *Service) extractShared(videoID string) (any, error) {
 	return r, err
 }
 
-// request fetches a signed googlevideo URL with the User-Agent it was issued for.
-func (s *Service) request(ctx context.Context, method, target, agent, byteRange string) (*http.Response, error) {
+// request fetches a signed googlevideo URL as the app it was issued for.
+func (s *Service) request(ctx context.Context, method, target, byteRange string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, target, nil)
 	if err != nil {
 		return nil, err
 	}
-	if agent != "" {
-		req.Header.Set("User-Agent", agent)
-	}
+	req.Header.Set("User-Agent", visionOSAgent)
 	req.Header.Set("Accept-Encoding", "identity")
 	if byteRange != "" {
 		req.Header.Set("Range", byteRange)
@@ -352,7 +347,7 @@ func (s *Service) OpenMedia(ctx context.Context, userID, id, resourceID, method,
 		}
 		s.mu.Unlock()
 	}
-	r, err := s.request(ctx, method, target.URL, target.Agent, byteRange)
+	r, err := s.request(ctx, method, target.URL, byteRange)
 	if err != nil {
 		release()
 		s.observe("media", "upstream_error")

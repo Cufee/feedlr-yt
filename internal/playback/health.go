@@ -131,7 +131,7 @@ func (s *Service) healthLoop() {
 			}
 			s.mu.Unlock()
 			if active {
-				ctx, cancel := context.WithTimeout(s.ctx, 2*ResolveTimeout)
+				ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
 				s.healthy(ctx)
 				cancel()
 			}
@@ -159,7 +159,7 @@ func (s *Service) probe(ctx context.Context, id string, interior bool) error {
 				}
 			}
 		}
-		response, err := s.request(ctx, http.MethodGet, res.URL, res.Agent, fmt.Sprintf("bytes=%d-%d", start, start+65535))
+		response, err := s.request(ctx, http.MethodGet, res.URL, fmt.Sprintf("bytes=%d-%d", start, start+65535))
 		if err != nil {
 			return err
 		}

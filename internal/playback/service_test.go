@@ -24,7 +24,7 @@ import (
 
 const testHost = "rr1---sn-test.googlevideo.com"
 
-// fakeYouTube stands in for yt-dlp and for googlevideo, which serves an MP4
+// fakeYouTube stands in for YouTube's player API and for googlevideo, which serves an MP4
 // whose ftyp and moov end at byte 99 and whose sidx spans bytes 100-200.
 type fakeYouTube struct {
 	server       *httptest.Server
@@ -56,7 +56,11 @@ func newFake(t *testing.T) *fakeYouTube {
 	f := &fakeYouTube{disconnected: make(chan struct{}, 16)}
 	media := mp4Head()
 	f.server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != testHost || r.URL.Path != "/videoplayback" || r.Header.Get("User-Agent") != "test-agent" {
+		if strings.HasPrefix(r.URL.Path, "/youtubei/") {
+			f.player(w, r)
+			return
+		}
+		if r.Host != testHost || r.URL.Path != "/videoplayback" || r.Header.Get("User-Agent") != visionOSAgent {
 			http.NotFound(w, r)
 			return
 		}
@@ -111,30 +115,58 @@ func mediaFixtureURL(exp int64, mime, id string) string {
 	return "https://" + testHost + "/videoplayback?" + url.Values{"expire": {strconv.FormatInt(exp, 10)}, "mime": {mime}, "clen": {"1048576"}, "dur": {"60.000"}, "id": {id}}.Encode()
 }
 
-// ytdlp prints what yt-dlp would for a video with one audio and one video stream.
-func (f *fakeYouTube) ytdlp(ctx context.Context, id string) ([]byte, error) {
+// player answers YouTube's player API for a video with one audio and one video stream.
+func (f *fakeYouTube) player(w http.ResponseWriter, r *http.Request) {
+	if r.Host != "www.youtube.com" || r.Header.Get("User-Agent") != visionOSAgent {
+		http.NotFound(w, r)
+		return
+	}
+	var body struct {
+		VideoID string `json:"videoId"`
+		Context struct {
+			Client struct {
+				VisitorData string `json:"visitorData"`
+			} `json:"client"`
+		} `json:"context"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	if r.URL.Path == "/youtubei/v1/visitor_id" {
+		fmt.Fprint(w, `{"responseContext":{"visitorData":"test-visitor"}}`)
+		return
+	}
+	if r.URL.Path != "/youtubei/v1/player" || body.Context.Client.VisitorData != "test-visitor" || r.Header.Get("X-Goog-Visitor-Id") != "test-visitor" {
+		http.Error(w, "bad request", 400)
+		return
+	}
 	f.extractions.Add(1)
-	if f.fail.Load() || id == "missing0000" {
-		return nil, errors.New("yt-dlp: ERROR: Video unavailable")
+	if f.fail.Load() || body.VideoID == "missing0000" {
+		fmt.Fprint(w, `{"playabilityStatus":{"status":"ERROR","reason":"Video unavailable"}}`)
+		return
 	}
 	if f.invalid.Load() {
-		return []byte(`{"formats":[{"bad"`), nil
+		fmt.Fprint(w, `{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"bad"`)
+		return
 	}
 	exp := time.Now().Add(time.Hour).Unix()
 	if f.expired.Load() {
 		exp = time.Now().Add(-time.Minute).Unix()
 	}
-	headers := map[string]string{"User-Agent": "test-agent"}
-	return json.Marshal(ytdlpInfo{LiveStatus: "not_live", Formats: []ytdlpFormat{
-		{ID: "140", URL: mediaFixtureURL(exp, "audio/mp4", "140"), Protocol: "https", Container: "m4a_dash", VCodec: "none", ACodec: "mp4a.40.2", TBR: 128, Headers: headers},
-		{ID: "137", URL: mediaFixtureURL(exp, "video/mp4", "137"), Protocol: "https", Container: "mp4_dash", VCodec: "avc1.640028", ACodec: "none", Width: 1920, Height: 1080, TBR: 1000, Headers: headers},
-		// A muxed progressive format and an HLS format are not DASH streams.
-		{ID: "18", URL: mediaFixtureURL(exp, "video/mp4", "18"), Protocol: "https", VCodec: "avc1.42001E", ACodec: "mp4a.40.2", TBR: 500, Headers: headers},
-		{ID: "234", URL: "https://manifest.googlevideo.com/api/manifest/hls_playlist", Protocol: "m3u8_native", Headers: headers},
-	}})
+	ranges := func(f youtubeFormat) youtubeFormat {
+		f.InitRange, f.IndexRange, f.ApproxDuration = &range_{"0", "99"}, &range_{"100", "200"}, "60000"
+		return f
+	}
+	var p playerResponse
+	p.PlayabilityStatus.Status = "OK"
+	p.StreamingData.AdaptiveFormats = []youtubeFormat{
+		ranges(youtubeFormat{Itag: 140, URL: mediaFixtureURL(exp, "audio/mp4", "140"), MimeType: `audio/mp4; codecs="mp4a.40.2"`, Bitrate: 128000}),
+		ranges(youtubeFormat{Itag: 137, URL: mediaFixtureURL(exp, "video/mp4", "137"), MimeType: `video/mp4; codecs="avc1.640028"`, Bitrate: 1000000, Width: 1920, Height: 1080}),
+		// A stream without byte ranges cannot be described by SegmentBase.
+		{Itag: 136, URL: mediaFixtureURL(exp, "video/mp4", "136"), MimeType: `video/mp4; codecs="avc1.4d401f"`, Bitrate: 500000, Width: 1280, Height: 720},
+	}
+	_ = json.NewEncoder(w).Encode(p)
 }
 
-// parseManifest admits a manifest fixture the way extract admits yt-dlp's.
+// parseManifest admits a manifest fixture the way extract admits YouTube's formats.
 func (s *Service) parseManifest(data []byte) (*resolved, error) {
 	var m mpd
 	if err := xml.Unmarshal(data, &m); err != nil {
@@ -151,7 +183,7 @@ func fixtureManifest(exp int64) string {
 }
 func newService(t *testing.T, f *fakeYouTube) *Service {
 	t.Helper()
-	s, err := New(Config{YTDLP: f.ytdlp, HTTPClient: f.client})
+	s, err := New(Config{HTTPClient: f.client, APIClient: f.client})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,13 +411,13 @@ func TestExpiredExtractionAndBypass(t *testing.T) {
 	}
 	s.config.ForceIframe = false
 	if f.extractions.Load() != 0 {
-		t.Fatal("bypass ran yt-dlp")
+		t.Fatal("bypass asked YouTube")
 	}
 	resolvedSession(t, s)
 	n := f.extractions.Load()
 	resolvedSession(t, s)
 	if f.extractions.Load() != n {
-		t.Fatal("repeat resolution ran yt-dlp again")
+		t.Fatal("repeat resolution asked YouTube again")
 	}
 	s.mu.Lock()
 	clear(s.extracted)
@@ -402,7 +434,8 @@ func TestExpiredExtractionAndBypass(t *testing.T) {
 }
 
 func TestResolverHonorsCallerDeadline(t *testing.T) {
-	s, err := New(Config{YTDLP: func(ctx context.Context, _ string) ([]byte, error) { <-ctx.Done(); return nil, ctx.Err() }})
+	stall := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) { <-r.Context().Done(); return nil, r.Context().Err() })}
+	s, err := New(Config{APIClient: stall, HTTPClient: stall})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,3 +539,7 @@ func TestAudioFilteringRemapsInterleavedResourcesWithoutMutatingExtraction(t *te
 		t.Fatal("shared extraction mutated")
 	}
 }
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

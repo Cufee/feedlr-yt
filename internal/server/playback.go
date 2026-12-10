@@ -1,7 +1,6 @@
 package server
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -9,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
@@ -46,12 +44,6 @@ type playbackRoutes struct {
 
 func newPlaybackService() *playback.Service {
 	cfg := playback.Config{ForceIframe: strings.EqualFold(os.Getenv("NATIVE_PLAYBACK_ENABLED"), "false"), Observe: metrics.ObservePlayback}
-	// yt-dlp is the only source of stream URLs; without it playback uses the iframe.
-	if binary, err := exec.LookPath(cmp.Or(os.Getenv("YTDLP_PATH"), "yt-dlp")); err == nil {
-		cfg.YTDLP = playback.RunYTDLP(binary)
-	} else if !cfg.ForceIframe {
-		log.Warn().Msg("yt-dlp not found; using YouTube player")
-	}
 	service, err := playback.New(cfg)
 	if err != nil {
 		// Invalid optional playback configuration must not prevent iframe playback.
@@ -80,7 +72,7 @@ func registerPlaybackRoutes(app *fiber.App, service playbackBackend, db playback
 	app.Get("/api/playback/:session/media/:resource", authenticate, routes.media)
 	app.Head("/api/playback/:session/media/:resource", authenticate, routes.media)
 	// The video page asks for its details before the player starts. Resolving
-	// at the same time hides most of yt-dlp's few seconds behind page loading.
+	// at the same time hides it behind page loading.
 	app.Get("/api/v1/media/:id", func(c fiber.Ctx) error {
 		id := strings.Clone(c.Params("id"))
 		err := c.Next()
