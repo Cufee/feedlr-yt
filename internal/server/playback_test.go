@@ -90,7 +90,7 @@ func TestPlaybackResolutionUsesFreshProgressAndManualBypass(t *testing.T) {
 		}
 	}
 	if service.resolves != 0 {
-		t.Fatal("manual iframe contacted Companion")
+		t.Fatal("manual iframe resolved native playback")
 	}
 	db.kind = "live_stream"
 	req := httptest.NewRequest("POST", "/api/videos/abcdefghijk/playback", nil)
@@ -101,7 +101,7 @@ func TestPlaybackResolutionUsesFreshProgressAndManualBypass(t *testing.T) {
 	defer res.Body.Close()
 	body, _ := io.ReadAll(res.Body)
 	if !strings.Contains(string(body), "live_or_upcoming") || service.resolves != 0 {
-		t.Fatalf("live contacted Companion: %s", body)
+		t.Fatalf("live resolved native playback: %s", body)
 	}
 }
 

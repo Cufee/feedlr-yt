@@ -11,20 +11,9 @@ vars:
 
 tasks:
   dev:
-    desc: Run Companion, Go hot reload, and React hot updates; open the Go URL
-    deps: [dev:companion]
+    desc: Run Go hot reload and React hot updates; open the Go URL
     cmds:
       - npm run dev
-
-  dev:companion:
-    desc: Start local Companion at COMPANION_URL and wait until ready
-    cmds:
-      - node scripts/dev-companion.mjs start
-
-  dev:companion:stop:
-    desc: Stop local Companion (preserves its cache)
-    cmds:
-      - node scripts/dev-companion.mjs stop
 
   dev:go:
     desc: Run Go hot reload with React served by a separate Vite process

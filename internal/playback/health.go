@@ -23,6 +23,23 @@ type healthState struct {
 	checking      chan struct{}
 }
 
+// available reports false only while a failed check holds the circuit open.
+// It never makes a viewer wait: an extraction is as slow as a check, so an
+// expired result starts a new check in the background instead.
+func (s *Service) available() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	if s.health.open && now.Before(s.health.nextRetry) {
+		return false
+	}
+	if !now.Before(s.health.validUntil) && s.health.checking == nil {
+		s.health.checking = make(chan struct{})
+		go s.checkHealth(s.health.checking, s.health.open, s.health.interior)
+	}
+	return true
+}
+
 // healthy shares a bounded check independently of any one viewer's cancellation.
 // Cached failure immediately falls back until the next retry window.
 func (s *Service) healthy(ctx context.Context) bool {
@@ -54,10 +71,10 @@ func (s *Service) healthy(ctx context.Context) bool {
 	return ok
 }
 func (s *Service) checkHealth(done chan struct{}, recovering, interior bool) {
-	// Each video gets half the initial budget so the second can distinguish a
-	// restricted probe video from a Companion-wide failure.
+	// Each video gets its own budget so the second can distinguish a
+	// restricted probe video from a failure of extraction as a whole.
 	check := func(id string) bool {
-		ctx, cancel := context.WithTimeout(s.ctx, 3500*time.Millisecond)
+		ctx, cancel := context.WithTimeout(s.ctx, ResolveTimeout)
 		defer cancel()
 		return s.probe(ctx, id, interior) == nil
 	}
@@ -114,7 +131,7 @@ func (s *Service) healthLoop() {
 			}
 			s.mu.Unlock()
 			if active {
-				ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
+				ctx, cancel := context.WithTimeout(s.ctx, 2*ResolveTimeout)
 				s.healthy(ctx)
 				cancel()
 			}
@@ -122,7 +139,7 @@ func (s *Service) healthLoop() {
 	}
 }
 func (s *Service) probe(ctx context.Context, id string, interior bool) error {
-	r, err := s.fetchManifest(ctx, id)
+	r, err := s.extract(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -134,9 +151,15 @@ func (s *Service) probe(ctx context.Context, id string, interior bool) error {
 		seen[res.Kind] = true
 		start := int64(0)
 		if interior {
+			// Mid-file: googlevideo once served only a stream's first MiB.
 			start = 65536
+			if u, _, err := mediaURL(res.URL); err == nil {
+				if size, err := strconv.ParseInt(u.Query().Get("clen"), 10, 64); err == nil && size/2 > start+65536 {
+					start = size / 2
+				}
+			}
 		}
-		response, err := s.request(ctx, http.MethodGet, res.URL, fmt.Sprintf("bytes=%d-%d", start, start+65535))
+		response, err := s.request(ctx, http.MethodGet, res.URL, res.Agent, fmt.Sprintf("bytes=%d-%d", start, start+65535))
 		if err != nil {
 			return err
 		}

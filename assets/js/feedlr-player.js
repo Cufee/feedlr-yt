@@ -299,7 +299,7 @@
     return String(height);
   }
 
-  // Companion marks original audio with the DASH role "main", independently
+  // The manifest marks original audio with the DASH role "main", independently
   // of its language or YouTube's default track. Keep stereo as a preference,
   // but never let a stereo dub beat an original with a different channel count.
   const originalAudioPreferences = [{ role: "main", channelCount: 2 }, { role: "main" }];
@@ -330,7 +330,7 @@
       const regular = originals.filter((track) => !track.roles.includes("enhanced-audio-intelligibility"));
       candidates = regular.length ? regular : originals;
     }
-    // Ordinary single-track Companion manifests can omit roles entirely.
+    // Ordinary single-track manifests omit roles entirely.
     // Missing original metadata in a multilingual/alternate manifest is unsafe
     // to guess from track order, labels, or the viewer's language.
     if (!candidates.length && tracks.every((track) => !track.roles?.length) && new Set(tracks.map((track) => JSON.stringify([track.language, track.label || ""]))).size <= 1) candidates = tracks;
@@ -748,7 +748,8 @@
       this.root.replaceChildren();
       let resolution = { mode: "iframe", reason: "guest", progress: this.state.position };
       if (this.options.authenticated) {
-        const timeout = global.setTimeout(() => requestAbort.abort(), 9000);
+        // The server bounds yt-dlp resolution at 20 seconds.
+        const timeout = global.setTimeout(() => requestAbort.abort(), 24000);
         try { resolution = await this.resolve(requestedMode, requestAbort.signal); }
         catch (_) {
           if (!current()) return;

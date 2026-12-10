@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
@@ -42,7 +44,13 @@ type playbackRoutes struct {
 }
 
 func newPlaybackService() *playback.Service {
-	cfg := playback.Config{CompanionURL: os.Getenv("COMPANION_URL"), CompanionKey: os.Getenv("COMPANION_SECRET"), ForceIframe: strings.EqualFold(os.Getenv("NATIVE_PLAYBACK_ENABLED"), "false"), Observe: metrics.ObservePlayback}
+	cfg := playback.Config{ForceIframe: strings.EqualFold(os.Getenv("NATIVE_PLAYBACK_ENABLED"), "false"), Observe: metrics.ObservePlayback}
+	// yt-dlp is the only source of stream URLs; without it playback uses the iframe.
+	if binary, err := exec.LookPath(cmp.Or(os.Getenv("YTDLP_PATH"), "yt-dlp")); err == nil {
+		cfg.YTDLP = playback.RunYTDLP(binary)
+	} else if !cfg.ForceIframe {
+		log.Warn().Msg("yt-dlp not found; using YouTube player")
+	}
 	service, err := playback.New(cfg)
 	if err != nil {
 		// Invalid optional playback configuration must not prevent iframe playback.
@@ -131,7 +139,7 @@ func (r playbackRoutes) resolve(c fiber.Ctx) error {
 	if request.Mode != "" && request.Mode != "native" && request.Mode != "iframe" {
 		return c.SendStatus(fiber.StatusBadRequest)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), playback.ResolveTimeout+2*time.Second)
 	defer cancel()
 	user := c.Locals("playback_user").(string)
 	result := playback.Result{Mode: "iframe", Reason: "manual"}

@@ -19,8 +19,6 @@ services:
     environment:
       - PORT=3000 # the port does not matter, but it needs to match Traefik labels. we set it here explicitly in order to avoid any issues
       - NATIVE_PLAYBACK_ENABLED=${NATIVE_PLAYBACK_ENABLED:-true}
-      - COMPANION_URL=${COMPANION_URL:-http://companion:8282}
-      - COMPANION_SECRET=${COMPANION_SECRET:-}
     volumes:
       - ${DATABASE_DIR}:/data
     restart: always
@@ -29,36 +27,7 @@ services:
         condition: service_completed_successfully
     networks:
       - dokploy-network
-      - playback
-
-  companion:
-    build:
-      dockerfile: Dockerfile.companion
-      pull: true
-    environment:
-      HOST: 0.0.0.0
-      PORT: 8282
-      SERVER_SECRET_KEY: ${COMPANION_SECRET:-}
-      SERVER_VERIFY_REQUESTS: "true"
-      GET_FETCH_CLIENT_LOCATION: file:///app/feedlr-fetch-client.mjs
-    restart: always
-    read_only: true
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    volumes:
-      - companion-cache:/var/tmp/youtubei.js:rw
-    networks:
-      - playback
-    labels:
-      - "com.centurylinklabs.watchtower.enable=false"
 
 networks:
   dokploy-network:
     external: true
-  playback:
-    driver: bridge
-
-volumes:
-  companion-cache:

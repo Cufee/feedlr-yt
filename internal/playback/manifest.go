@@ -1,21 +1,18 @@
 package playback
 
 import (
-	"bytes"
+	"cmp"
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// Only the static, single-file SegmentBase profile emitted by Companion is
-// accepted. Rebuilding this small schema prevents hidden external fetches via
-// XLink, Location, SegmentTemplate, Initialization.sourceURL, or XML entities.
+// The static, single-file SegmentBase profile built from yt-dlp's formats.
+// Clients only ever see same-origin media URLs rewritten per session.
 type mpd struct {
 	XMLName   xml.Name `xml:"MPD"`
 	XMLNS     string   `xml:"xmlns,attr"`
@@ -54,6 +51,10 @@ type representation struct {
 	Channels  *role        `xml:"AudioChannelConfiguration,omitempty"`
 	BaseURL   string       `xml:"BaseURL"`
 	Segment   *segmentBase `xml:"SegmentBase"`
+	// agent is the User-Agent the signed URL was issued for.
+	agent string
+	// availableAt is when googlevideo starts serving the URL.
+	availableAt time.Time
 }
 type segmentBase struct {
 	IndexRange      string         `xml:"indexRange,attr"`
@@ -64,8 +65,9 @@ type initialization struct {
 	Range string `xml:"range,attr"`
 }
 type resource struct {
-	URL  string
-	Kind string
+	URL   string
+	Kind  string
+	Agent string
 }
 type resolved struct {
 	MPD       mpd
@@ -78,7 +80,7 @@ type audioTrackKey struct {
 	VoiceBoost                bool
 }
 
-// YouTube.js names audio representations itag[-trackID][-drc][-vb]. Track IDs
+// Audio representations are named itag[-trackID][-drc][-vb]. Track IDs
 // distinguish recordings in the same language; itags distinguish encodings.
 // DRC and Voice Boost share a DASH role, so that role cannot identify DRC.
 func (a adaptation) audioTrack(rep representation) (key audioTrackKey, drc, ok bool) {
@@ -137,7 +139,7 @@ func (p period) withoutStableVolumeDuplicates() period {
 		}
 		if stableOnly {
 			// Preserve the recording's label (including original/dub/description)
-			// while removing Companion's volume-processing suffix.
+			// while removing the volume-processing suffix.
 			kept.Label = strings.TrimSuffix(kept.Label, " (Stable Volume)")
 		}
 		filtered.Sets = append(filtered.Sets, kept)
@@ -214,78 +216,37 @@ func (r *resolved) audioOnly() *resolved {
 	return filtered
 }
 
-func (s *Service) parseManifest(data []byte) (*resolved, error) {
-	d := xml.NewDecoder(bytes.NewReader(data))
-	for {
-		t, err := d.Token()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		if _, ok := t.(xml.Directive); ok {
-			return nil, errors.New("XML directives unsupported")
-		}
-		if e, ok := t.(xml.StartElement); ok {
-			switch e.Name.Local {
-			case "SegmentTemplate", "SegmentList", "Location", "UTCTiming", "ContentProtection":
-				return nil, errors.New("unsupported DASH profile")
-			}
-			for _, a := range e.Attr {
-				if a.Name.Local == "href" || a.Name.Local == "sourceURL" {
-					return nil, errors.New("external DASH resource")
-				}
-			}
-		}
-	}
-	var m mpd
-	if err := xml.Unmarshal(data, &m); err != nil {
-		return nil, err
-	}
+// collect builds the media allowlist from a manifest whose representations
+// all have segment ranges, in manifest order, and finds the earliest expiry.
+func (s *Service) collect(m mpd) (*resolved, error) {
 	if m.Type != "static" || len(m.Periods) != 1 || m.Duration == "" {
 		return nil, errors.New("nonstatic manifest")
 	}
-	// Filter before constructing the media allowlist so manifest indices and
-	// resources stay aligned in both video and audio-only sessions.
-	m.Periods[0] = m.Periods[0].withoutStableVolumeDuplicates()
-	m.XMLNS = "urn:mpeg:dash:schema:mpd:2011"
 	r := &resolved{MPD: m}
 	kinds := map[string]bool{}
-	for _, p := range m.Periods {
-		for _, a := range p.Sets {
-			for _, rep := range a.Representations {
-				mime := rep.MIME
-				if mime == "" {
-					mime = a.MIME
-				}
-				kind := strings.SplitN(mime, "/", 2)[0]
-				if kind != "audio" && kind != "video" {
-					return nil, errors.New("unsupported media type")
-				}
-				if rep.Segment == nil || !byteSpan.MatchString(rep.Segment.IndexRange) || !byteSpan.MatchString(rep.Segment.Initialization.Range) || rep.Bandwidth <= 0 || (rep.Codecs == "" && a.Codecs == "") {
-					return nil, errors.New("invalid representation")
-				}
-				u, err := s.mediaURL(strings.TrimSpace(rep.BaseURL))
-				if err != nil {
-					return nil, err
-				}
-				exp, err := strconv.ParseInt(u.Query().Get("expire"), 10, 64)
-				if err != nil {
-					return nil, errors.New("missing URL expiry")
-				}
-				expires := time.Unix(exp, 0).Add(-5 * time.Second)
-				if !expires.After(s.now().Add(2 * time.Minute)) {
-					return nil, ErrExpired
-				}
-				if r.ExpiresAt.IsZero() || expires.Before(r.ExpiresAt) {
-					r.ExpiresAt = expires
-				}
-				r.Resources = append(r.Resources, resource{u.String(), kind})
-				kinds[kind] = true
-				if len(r.Resources) > 200 {
-					return nil, errors.New("too many representations")
-				}
+	for _, a := range m.Periods[0].Sets {
+		for _, rep := range a.Representations {
+			kind, _, _ := strings.Cut(cmp.Or(rep.MIME, a.MIME), "/")
+			if kind != "audio" && kind != "video" {
+				return nil, errors.New("unsupported media type")
+			}
+			if rep.Segment == nil || !byteSpan.MatchString(rep.Segment.IndexRange) || !byteSpan.MatchString(rep.Segment.Initialization.Range) || rep.Bandwidth <= 0 || (rep.Codecs == "" && a.Codecs == "") {
+				return nil, errors.New("invalid representation")
+			}
+			u, expires, err := mediaURL(strings.TrimSpace(rep.BaseURL))
+			if err != nil {
+				return nil, err
+			}
+			if !expires.After(s.now().Add(2 * time.Minute)) {
+				return nil, ErrExpired
+			}
+			if r.ExpiresAt.IsZero() || expires.Before(r.ExpiresAt) {
+				r.ExpiresAt = expires
+			}
+			r.Resources = append(r.Resources, resource{URL: u.String(), Kind: kind, Agent: rep.agent})
+			kinds[kind] = true
+			if len(r.Resources) > 200 {
+				return nil, errors.New("too many representations")
 			}
 		}
 	}
@@ -293,23 +254,6 @@ func (s *Service) parseManifest(data []byte) (*resolved, error) {
 		return nil, errors.New("audio or video missing")
 	}
 	return r, nil
-}
-
-func (s *Service) mediaURL(raw string) (*url.URL, error) {
-	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || u.Fragment != "" || u.Opaque != "" {
-		return nil, errors.New("invalid media URL")
-	}
-	u = s.base.ResolveReference(u)
-	if u.Scheme != s.base.Scheme || u.Host != s.base.Host || u.Path != s.base.Path+"/videoplayback" {
-		return nil, errors.New("media origin not allowed")
-	}
-	// Companion's proxy chooses its destination from host; validate it too.
-	hosts := u.Query()["host"]
-	if len(hosts) != 1 || !googleVideoHost.MatchString(hosts[0]) {
-		return nil, errors.New("media host not allowed")
-	}
-	return u, nil
 }
 
 func (r *resolved) manifest(sessionID string) ([]byte, error) {

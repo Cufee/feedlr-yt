@@ -1,17 +1,15 @@
-// Package playback resolves private Companion manifests into user-bound,
-// short-lived same-origin sessions. It never exposes extraction URLs to clients.
+// Package playback resolves videos with yt-dlp into user-bound, short-lived
+// same-origin DASH sessions. It never exposes extraction URLs to clients.
 package playback
 
 import (
 	"context"
-	"crypto/aes"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -35,11 +33,11 @@ var (
 )
 
 type Config struct {
-	// CompanionURL is its private origin, optionally ending in /companion.
-	CompanionURL string
-	CompanionKey string
-	ForceIframe  bool
-	HTTPClient   *http.Client
+	// YTDLP prints yt-dlp's live_status and formats for a video ID as JSON;
+	// see RunYTDLP. Native playback is unconfigured without it.
+	YTDLP       func(context.Context, string) ([]byte, error)
+	ForceIframe bool
+	HTTPClient  *http.Client
 	// Observe must be safe for concurrent calls; events and reasons are bounded.
 	Observe func(event, reason string)
 }
@@ -64,7 +62,7 @@ type session struct {
 }
 type Service struct {
 	config       Config
-	base         *url.URL
+	ytdlp        func(context.Context, string) ([]byte, error)
 	client       *http.Client
 	ctx          context.Context
 	cancel       context.CancelFunc
@@ -81,26 +79,16 @@ type Service struct {
 }
 
 func New(config Config) (*Service, error) {
-	s := &Service{config: config, now: time.Now, sessions: map[string]*session{}, resolving: map[string]int{}, media: map[string]int{}, extractions: make(chan struct{}, 8)}
+	// Each yt-dlp extraction runs Python and Deno for a few seconds.
+	s := &Service{config: config, ytdlp: config.YTDLP, now: time.Now, sessions: map[string]*session{}, resolving: map[string]int{}, media: map[string]int{}, extractions: make(chan struct{}, 4)}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
-	if config.CompanionURL != "" {
-		base, err := url.Parse(strings.TrimRight(config.CompanionURL, "/"))
-		if err != nil || base.Host == "" || (base.Scheme != "http" && base.Scheme != "https") || base.User != nil || base.RawQuery != "" || base.Fragment != "" || (base.Path != "" && base.Path != "/companion") {
-			s.cancel()
-			return nil, errors.New("invalid private Companion URL")
-		}
-		if base.Path == "" {
-			base.Path = "/companion"
-		}
-		s.base = base
-	}
 	if config.HTTPClient != nil {
 		c := *config.HTTPClient
 		s.client = &c
 	} else {
 		s.client = &http.Client{Transport: &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext, MaxIdleConns: 100, MaxIdleConnsPerHost: 64, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 8 * time.Second, TLSHandshakeTimeout: 5 * time.Second}}
 	}
-	// A redirect must never leak Companion credentials or turn it into an SSRF.
+	// A redirect must never turn a signed media URL into an SSRF.
 	s.client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
 	go s.healthLoop()
 	return s, nil
@@ -134,13 +122,13 @@ func (s *Service) resolve(ctx context.Context, userID, videoID string, audioOnly
 	if s.config.ForceIframe {
 		return s.fallback("disabled")
 	}
-	if s.base == nil {
+	if s.ytdlp == nil {
 		return s.fallback("unconfigured")
 	}
 	if !videoIDPattern.MatchString(videoID) {
 		return s.fallback("invalid_video")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, ResolveTimeout)
 	defer cancel()
 	s.mu.Lock()
 	s.health.lastRequested = s.now()
@@ -160,10 +148,7 @@ func (s *Service) resolve(ctx context.Context, userID, videoID string, audioOnly
 		}
 		s.mu.Unlock()
 	}()
-	if !s.healthy(ctx) {
-		if ctx.Err() != nil {
-			return s.fallback("resolution_timeout")
-		}
+	if !s.available() {
 		return s.fallback("health_unavailable")
 	}
 	// Coalesce extraction, but create a different opaque session for each user.
@@ -175,9 +160,9 @@ func (s *Service) resolve(ctx context.Context, userID, videoID string, audioOnly
 			return nil, ErrBusy
 		}
 		defer func() { <-s.extractions }()
-		work, cancel := context.WithTimeout(s.ctx, 8*time.Second)
+		work, cancel := context.WithTimeout(s.ctx, ResolveTimeout)
 		defer cancel()
-		return s.fetchManifest(work, videoID)
+		return s.extract(work, videoID)
 	})
 	var r *resolved
 	select {
@@ -244,70 +229,18 @@ func (s *Service) resolve(ctx context.Context, userID, videoID string, audioOnly
 	return Result{Mode: "native", Reason: "ready", ManifestURL: "/api/playback/" + id + "/manifest.mpd", ExpiresAt: r.ExpiresAt, Qualities: qualities, AudioOnly: audioOnly}
 }
 
-func (s *Service) fetchManifest(ctx context.Context, id string) (*resolved, error) {
-	u := *s.base
-	u.Path += "/api/manifest/dash/id/" + id
-	query := url.Values{"local": {"true"}}
-	if s.config.CompanionKey != "" {
-		check, err := manifestCheck(s.config.CompanionKey, id, s.now())
-		if err != nil {
-			return nil, err
-		}
-		query.Set("check", check)
-	}
-	u.RawQuery = query.Encode()
-	r, err := s.request(ctx, http.MethodGet, u.String(), "")
-	if err != nil {
-		return nil, err
-	}
-	defer r.Body.Close()
-	if r.StatusCode != http.StatusOK {
-		return nil, errors.New("Companion manifest unavailable")
-	}
-	const limit = 2 << 20
-	data, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > limit {
-		return nil, errors.New("manifest too large")
-	}
-	parsed, err := s.parseManifest(data)
-	if err != nil && !errors.Is(err, ErrExpired) {
-		return nil, errors.Join(ErrInvalidManifest, err)
-	}
-	return parsed, err
-}
+// ResolveTimeout bounds one resolution: yt-dlp extraction (about 3 to 5
+// seconds), googlevideo's available_at delay, and reading stream headers.
+const ResolveTimeout = 20 * time.Second
 
-// Companion's SERVER_VERIFY_REQUESTS manifest authentication is AES-128-ECB
-// with PKCS#7 padding of "unixSeconds|videoId", encoded as URL-safe base64.
-// The Bearer header alone only authenticates its youtubei API.
-func manifestCheck(secret, id string, now time.Time) (string, error) {
-	if len(secret) != 16 {
-		return "", errors.New("Companion secret must be 16 bytes")
-	}
-	block, err := aes.NewCipher([]byte(secret))
-	if err != nil {
-		return "", err
-	}
-	plain := []byte(strconv.FormatInt(now.Unix(), 10) + "|" + id)
-	padding := aes.BlockSize - len(plain)%aes.BlockSize
-	for i := 0; i < padding; i++ {
-		plain = append(plain, byte(padding))
-	}
-	encrypted := make([]byte, len(plain))
-	for i := 0; i < len(plain); i += aes.BlockSize {
-		block.Encrypt(encrypted[i:i+aes.BlockSize], plain[i:i+aes.BlockSize])
-	}
-	return base64.URLEncoding.EncodeToString(encrypted), nil
-}
-func (s *Service) request(ctx context.Context, method, target, byteRange string) (*http.Response, error) {
+// request fetches a signed googlevideo URL with the User-Agent it was issued for.
+func (s *Service) request(ctx context.Context, method, target, agent, byteRange string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, target, nil)
 	if err != nil {
 		return nil, err
 	}
-	if s.config.CompanionKey != "" {
-		req.Header.Set("Authorization", "Bearer "+s.config.CompanionKey)
+	if agent != "" {
+		req.Header.Set("User-Agent", agent)
 	}
 	req.Header.Set("Accept-Encoding", "identity")
 	if byteRange != "" {
@@ -363,7 +296,7 @@ func (s *Service) OpenMedia(ctx context.Context, userID, id, resourceID, method,
 		s.mu.Unlock()
 		return nil, ErrBusy
 	}
-	target := v.Resources[index].URL
+	target := v.Resources[index]
 	s.mediaCount++
 	s.media[userID]++
 	s.mu.Unlock()
@@ -378,7 +311,7 @@ func (s *Service) OpenMedia(ctx context.Context, userID, id, resourceID, method,
 		}
 		s.mu.Unlock()
 	}
-	r, err := s.request(ctx, method, target, byteRange)
+	r, err := s.request(ctx, method, target.URL, target.Agent, byteRange)
 	if err != nil {
 		release()
 		s.observe("media", "upstream_error")
@@ -388,7 +321,7 @@ func (s *Service) OpenMedia(ctx context.Context, userID, id, resourceID, method,
 		s.observe("media", "upstream_status")
 	}
 	if r.StatusCode >= 300 {
-		// Upstream diagnostic pages can contain signed URLs or proxy secrets.
+		// Upstream diagnostic pages can contain signed URLs.
 		// Preserve the status (and a 416 Content-Range), never its error body.
 		r.Body.Close()
 		const message = "Media unavailable\n"
