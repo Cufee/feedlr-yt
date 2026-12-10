@@ -1,0 +1,23 @@
+# Builds images on the byvko-dev in-cluster runners; the steps live in
+# byvko-dev/.github/.github/workflows/build-image.yml.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  service:
+    uses: byvko-dev/.github/.github/workflows/build-image.yml@main
+    with: {image: feedlr-yt}
+  companion:
+    uses: byvko-dev/.github/.github/workflows/build-image.yml@main
+    with: {image: feedlr-yt-companion, dockerfile: Dockerfile.companion}
+  migrate:
+    uses: byvko-dev/.github/.github/workflows/build-image.yml@main
+    with: {image: feedlr-yt-migrate, dockerfile: Dockerfile.migrate}
