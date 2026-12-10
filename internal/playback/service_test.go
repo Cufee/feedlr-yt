@@ -382,6 +382,14 @@ func TestExpiredExtractionAndBypass(t *testing.T) {
 		t.Fatal("bypass ran yt-dlp")
 	}
 	resolvedSession(t, s)
+	n := f.extractions.Load()
+	resolvedSession(t, s)
+	if f.extractions.Load() != n {
+		t.Fatal("repeat resolution ran yt-dlp again")
+	}
+	s.mu.Lock()
+	clear(s.extracted)
+	s.mu.Unlock()
 	f.expired.Store(true)
 	if r := s.Resolve(context.Background(), "user", "dQw4w9WgXcQ"); r.Reason != "expired_urls" {
 		t.Fatalf("unchanged expired URLs accepted: %+v", r)

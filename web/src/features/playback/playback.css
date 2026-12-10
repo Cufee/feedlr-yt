@@ -139,6 +139,34 @@
   display: none;
 }
 
+.playback-stage-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  background: #000;
+}
+
+.playback-stage-loading > * {
+  grid-area: 1 / 1;
+}
+
+.playback-stage-loading img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  opacity: 0.6;
+}
+
+.playback-stage-loading .ui-spinner {
+  width: 2.5rem;
+  height: 2.5rem;
+  border-width: 3px;
+  color: #fff;
+}
+
 .playback-stage-prompt {
   position: absolute;
   inset: 0;

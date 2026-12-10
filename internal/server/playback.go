@@ -30,6 +30,7 @@ type playbackBackend interface {
 	Resolve(context.Context, string, string) playback.Result
 	ResolveAudio(context.Context, string, string) playback.Result
 	Manifest(string, string) ([]byte, error)
+	Prefetch(string, string)
 	OpenMedia(context.Context, string, string, string, string, string) (*http.Response, error)
 }
 
@@ -78,25 +79,58 @@ func registerPlaybackRoutes(app *fiber.App, service playbackBackend, db playback
 	app.Get("/api/playback/:session/manifest.mpd", authenticate, routes.manifest)
 	app.Get("/api/playback/:session/media/:resource", authenticate, routes.media)
 	app.Head("/api/playback/:session/media/:resource", authenticate, routes.media)
+	// The video page asks for its details before the player starts. Resolving
+	// at the same time hides most of yt-dlp's few seconds behind page loading.
+	app.Get("/api/v1/media/:id", func(c fiber.Ctx) error {
+		id := strings.Clone(c.Params("id"))
+		err := c.Next()
+		if err != nil || c.Response().StatusCode() != fiber.StatusOK || !playbackVideoID.MatchString(id) {
+			return err
+		}
+		user, ok := playbackUser(c, sc)
+		if !ok {
+			return nil
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			video, err := db.GetVideoByID(ctx, id)
+			if err != nil {
+				return
+			}
+			switch youtube.VideoType(video.Type) {
+			case youtube.VideoTypeLiveStream, youtube.VideoTypeUpcomingStream, youtube.VideoTypePodcastEpisode:
+				return
+			}
+			service.Prefetch(user, id)
+		}()
+		return nil
+	})
+}
+
+// playbackUser returns the signed-in viewer, from the session middleware or
+// the session cookie.
+func playbackUser(c fiber.Ctx, sc *sessions.SessionClient) (string, bool) {
+	session, ok := c.Locals("session").(sessions.Session)
+	if !ok {
+		if sc == nil {
+			return "", false
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		var err error
+		if session, err = sc.GetReadOnly(ctx, c.Cookies("session_id")); err != nil {
+			return "", false
+		}
+	}
+	user, valid := session.UserID()
+	return user, valid && user != ""
 }
 
 func playbackAuthentication(sc *sessions.SessionClient) fiber.Handler {
 	return func(c fiber.Ctx) error {
-		session, ok := c.Locals("session").(sessions.Session)
+		user, ok := playbackUser(c, sc)
 		if !ok {
-			if sc == nil {
-				return c.SendStatus(fiber.StatusUnauthorized)
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			var err error
-			session, err = sc.GetReadOnly(ctx, c.Cookies("session_id"))
-			if err != nil {
-				return c.SendStatus(fiber.StatusUnauthorized)
-			}
-		}
-		user, valid := session.UserID()
-		if !valid || user == "" {
 			return c.SendStatus(fiber.StatusUnauthorized)
 		}
 		c.Locals("playback_user", user)

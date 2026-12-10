@@ -10,11 +10,13 @@ import "./playback.css";
 
 export function YouTubePlayerView({
   title,
+  artworkUrl,
   snapshot,
   actions,
   rootRef,
 }: {
   title: string;
+  artworkUrl?: string;
   snapshot: VideoSnapshot;
   actions: VideoActions;
   rootRef?: Ref<HTMLFieldSetElement>;
@@ -34,6 +36,13 @@ export function YouTubePlayerView({
           aria-label="Playback controls"
           tabIndex={-1}
         />
+        {snapshot.loading && !snapshot.ready && !snapshot.error && (
+          // Resolving a video takes a few seconds; show what is coming.
+          <div className="playback-stage-loading" role="status" aria-label="Loading video">
+            {artworkUrl && <img src={artworkUrl} alt="" />}
+            <span className="ui-spinner" aria-hidden="true" />
+          </div>
+        )}
         {snapshot.blocked && !snapshot.loading && (
           <div className="playback-stage-prompt">
             <Button
@@ -85,6 +94,7 @@ export function YouTubePlayer({ detail, returnTo }: { detail: MediaDetail; retur
       />
       <YouTubePlayerView
         title={detail.item.title}
+        artworkUrl={detail.item.artworkUrl}
         snapshot={playback.snapshot}
         actions={playback.actions}
         rootRef={playback.root}
