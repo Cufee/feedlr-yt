@@ -748,8 +748,7 @@
       this.root.replaceChildren();
       let resolution = { mode: "iframe", reason: "guest", progress: this.state.position };
       if (this.options.authenticated) {
-        // The server bounds yt-dlp resolution at 20 seconds.
-        const timeout = global.setTimeout(() => requestAbort.abort(), 24000);
+        const timeout = global.setTimeout(() => requestAbort.abort(), 9000);
         try { resolution = await this.resolve(requestedMode, requestAbort.signal); }
         catch (_) {
           if (!current()) return;

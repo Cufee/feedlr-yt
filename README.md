@@ -33,10 +33,9 @@ Core functionality is complete and working reliably. Implemented in this reposit
 - Tailwind in watch mode
 
 Copy `.env.example` to `.env` and fill in the database paths and API credentials.
-Set `NATIVE_PLAYBACK_ENABLED="true"` to play videos natively. Native playback
-resolves streams with [yt-dlp](https://github.com/yt-dlp/yt-dlp), which must be
-on `PATH` (or set `YTDLP_PATH`) together with [Deno](https://deno.com) for
-YouTube's JS challenges. Without yt-dlp, videos use the YouTube player.
+Set `NATIVE_PLAYBACK_ENABLED="true"` to play videos natively. feedlr asks
+YouTube's player API for streams the way its visionOS app does and proxies them;
+it needs no other service.
 
 Run locally:
 

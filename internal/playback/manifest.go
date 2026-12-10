@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// The static, single-file SegmentBase profile built from yt-dlp's formats.
+// The static, single-file SegmentBase profile built from YouTube's formats.
 // Clients only ever see same-origin media URLs rewritten per session.
 type mpd struct {
 	XMLName   xml.Name `xml:"MPD"`
@@ -51,10 +51,6 @@ type representation struct {
 	Channels  *role        `xml:"AudioChannelConfiguration,omitempty"`
 	BaseURL   string       `xml:"BaseURL"`
 	Segment   *segmentBase `xml:"SegmentBase"`
-	// agent is the User-Agent the signed URL was issued for.
-	agent string
-	// availableAt is when googlevideo starts serving the URL.
-	availableAt time.Time
 }
 type segmentBase struct {
 	IndexRange      string         `xml:"indexRange,attr"`
@@ -65,9 +61,8 @@ type initialization struct {
 	Range string `xml:"range,attr"`
 }
 type resource struct {
-	URL   string
-	Kind  string
-	Agent string
+	URL  string
+	Kind string
 }
 type resolved struct {
 	MPD       mpd
@@ -243,7 +238,7 @@ func (s *Service) collect(m mpd) (*resolved, error) {
 			if r.ExpiresAt.IsZero() || expires.Before(r.ExpiresAt) {
 				r.ExpiresAt = expires
 			}
-			r.Resources = append(r.Resources, resource{URL: u.String(), Kind: kind, Agent: rep.agent})
+			r.Resources = append(r.Resources, resource{URL: u.String(), Kind: kind})
 			kinds[kind] = true
 			if len(r.Resources) > 200 {
 				return nil, errors.New("too many representations")
