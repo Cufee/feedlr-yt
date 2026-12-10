@@ -31,14 +31,12 @@ Core functionality is complete and working reliably. Implemented in this reposit
 
 - Go with `-tags dev` (mock auth middleware)
 - Tailwind in watch mode
-- Companion in Docker/Podman, with its local port taken from `COMPANION_URL`
 
 Copy `.env.example` to `.env` and fill in the database paths and API credentials.
-Set `COMPANION_URL="http://localhost:18282"` and `COMPANION_SECRET` to 16 random
-alphanumeric characters (`openssl rand -hex 8`); both are required by `task dev`.
-Set `NATIVE_PLAYBACK_ENABLED="true"` to use Companion for playback.
-Docker Compose must be available;
-Podman with a Compose provider also works.
+Set `NATIVE_PLAYBACK_ENABLED="true"` to play videos natively. Native playback
+resolves streams with [yt-dlp](https://github.com/yt-dlp/yt-dlp), which must be
+on `PATH` (or set `YTDLP_PATH`) together with [Deno](https://deno.com) for
+YouTube's JS challenges. Without yt-dlp, videos use the YouTube player.
 
 Run locally:
 
@@ -50,10 +48,6 @@ task dev
 ```
 
 Open `http://localhost:3000`.
-
-`task dev` waits for Companion's HTTP health check before starting the app.
-Companion stays running between dev sessions; `task dev:companion:stop` stops it
-and preserves its cache. `task dev:companion` starts it independently.
 
 Notes:
 
@@ -75,11 +69,8 @@ Use this mode when you want the non-dev runtime behavior (passkeys + production 
 ## Common Commands
 
 ```bash
-# Development (Companion + Go + Tailwind watch)
+# Development (Go + Tailwind watch)
 task dev
-
-# Stop the local Companion container
-task dev:companion:stop
 
 # Test suite
 task test

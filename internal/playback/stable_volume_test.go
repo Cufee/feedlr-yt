@@ -143,7 +143,7 @@ func TestManifestStableVolumeChoices(t *testing.T) {
 					}
 					rep.BaseURL += "&id=" + url.QueryEscape(id)
 					a.Representations = append(a.Representations, rep)
-					wantResources[id] = resource{URL: f.server.URL + rep.BaseURL, Kind: "audio"}
+					wantResources[id] = resource{URL: rep.BaseURL, Kind: "audio"}
 				}
 				if track.representationMetadata {
 					a.MIME, a.Codecs = "", ""
@@ -154,7 +154,7 @@ func TestManifestStableVolumeChoices(t *testing.T) {
 					// Keep video between audio sets so removing an earlier DRC set
 					// exercises media indices for both playback modes.
 					input.Periods[0].Sets = append(input.Periods[0].Sets, video)
-					wantResources[video.Representations[0].ID] = resource{URL: f.server.URL + video.Representations[0].BaseURL, Kind: "video"}
+					wantResources[video.Representations[0].ID] = resource{URL: video.Representations[0].BaseURL, Kind: "video"}
 				}
 			}
 			data, err := xml.Marshal(input)

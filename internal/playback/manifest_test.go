@@ -20,23 +20,23 @@ func TestManifestPreservesAudioTrackMetadataAndResourceMapping(t *testing.T) {
   <AdaptationSet id="en-dub" mimeType="audio/mp4" contentType="audio" lang="en" codecs="mp4a.40.2">
     <Role schemeIdUri="urn:mpeg:dash:role:2011" value="alternate"/><Role schemeIdUri="urn:mpeg:dash:role:2011" value="dub"/>
     <Label>English (auto-dubbed)</Label>
-    <Representation id="140-en.2" bandwidth="128000"><BaseURL>/companion/videoplayback?expire=EXPIRY&amp;host=rr1---sn-test.googlevideo.com&amp;id=140-en.2</BaseURL><SegmentBase indexRange="100-200"><Initialization range="0-99"/></SegmentBase></Representation>
+    <Representation id="140-en.2" bandwidth="128000"><BaseURL>https://rr1---sn-test.googlevideo.com/videoplayback?expire=EXPIRY&amp;id=140-en.2</BaseURL><SegmentBase indexRange="100-200"><Initialization range="0-99"/></SegmentBase></Representation>
   </AdaptationSet>
   <AdaptationSet id="video" mimeType="video/mp4" contentType="video" codecs="avc1.640028">
-    <Representation id="137" bandwidth="1000000" width="1920" height="1080"><BaseURL>/companion/videoplayback?expire=EXPIRY&amp;host=rr1---sn-test.googlevideo.com&amp;id=137</BaseURL><SegmentBase indexRange="100-200"><Initialization range="0-99"/></SegmentBase></Representation>
+    <Representation id="137" bandwidth="1000000" width="1920" height="1080"><BaseURL>https://rr1---sn-test.googlevideo.com/videoplayback?expire=EXPIRY&amp;id=137</BaseURL><SegmentBase indexRange="100-200"><Initialization range="0-99"/></SegmentBase></Representation>
   </AdaptationSet>
   <AdaptationSet id="original" mimeType="audio/mp4" contentType="audio" lang="ja" codecs="mp4a.40.2">
     <Role schemeIdUri="urn:mpeg:dash:role:2011" value="main"/><Label>日本語 (オリジナル)</Label>
-    <Representation id="139-ja.4" bandwidth="48000"><BaseURL>/companion/videoplayback?expire=EXPIRY&amp;host=rr1---sn-test.googlevideo.com&amp;id=139-ja.4</BaseURL><SegmentBase indexRange="100-200"><Initialization range="0-99"/></SegmentBase></Representation>
-    <Representation id="140-ja.4" bandwidth="128000"><BaseURL>/companion/videoplayback?expire=EXPIRY&amp;host=rr1---sn-test.googlevideo.com&amp;id=140-ja.4</BaseURL><SegmentBase indexRange="100-200"><Initialization range="0-99"/></SegmentBase></Representation>
+    <Representation id="139-ja.4" bandwidth="48000"><BaseURL>https://rr1---sn-test.googlevideo.com/videoplayback?expire=EXPIRY&amp;id=139-ja.4</BaseURL><SegmentBase indexRange="100-200"><Initialization range="0-99"/></SegmentBase></Representation>
+    <Representation id="140-ja.4" bandwidth="128000"><BaseURL>https://rr1---sn-test.googlevideo.com/videoplayback?expire=EXPIRY&amp;id=140-ja.4</BaseURL><SegmentBase indexRange="100-200"><Initialization range="0-99"/></SegmentBase></Representation>
   </AdaptationSet>
   <AdaptationSet id="ja-dub" mimeType="audio/mp4" contentType="audio" lang="ja" codecs="mp4a.40.2">
     <Role schemeIdUri="urn:mpeg:dash:role:2011" value="alternate"/><Role schemeIdUri="urn:mpeg:dash:role:2011" value="dub"/><Label>日本語 (吹き替え)</Label>
-    <Representation id="140-ja.3" bandwidth="128000"><BaseURL>/companion/videoplayback?expire=EXPIRY&amp;host=rr1---sn-test.googlevideo.com&amp;id=140-ja.3</BaseURL><SegmentBase indexRange="100-200"><Initialization range="0-99"/></SegmentBase></Representation>
+    <Representation id="140-ja.3" bandwidth="128000"><BaseURL>https://rr1---sn-test.googlevideo.com/videoplayback?expire=EXPIRY&amp;id=140-ja.3</BaseURL><SegmentBase indexRange="100-200"><Initialization range="0-99"/></SegmentBase></Representation>
   </AdaptationSet>
   <AdaptationSet id="description" mimeType="audio/mp4" contentType="audio" lang="ja" codecs="mp4a.40.2">
     <Role schemeIdUri="urn:mpeg:dash:role:2011" value="alternate"/><Role schemeIdUri="urn:mpeg:dash:role:2011" value="description"/><Label>日本語 (音声解説)</Label>
-    <Representation id="140-ja.5" bandwidth="128000"><BaseURL>/companion/videoplayback?expire=EXPIRY&amp;host=rr1---sn-test.googlevideo.com&amp;id=140-ja.5</BaseURL><SegmentBase indexRange="100-200"><Initialization range="0-99"/></SegmentBase></Representation>
+    <Representation id="140-ja.5" bandwidth="128000"><BaseURL>https://rr1---sn-test.googlevideo.com/videoplayback?expire=EXPIRY&amp;id=140-ja.5</BaseURL><SegmentBase indexRange="100-200"><Initialization range="0-99"/></SegmentBase></Representation>
   </AdaptationSet>
 </Period></MPD>`
 	r, err := s.parseManifest([]byte(strings.ReplaceAll(input, "EXPIRY", expiry)))
@@ -92,7 +92,7 @@ func TestManifestPreservesAudioTrackMetadataAndResourceMapping(t *testing.T) {
 						t.Fatalf("track %s has no media resource", want.ID)
 					}
 					wantResource := resource{
-						URL:  f.server.URL + "/companion/videoplayback?expire=" + expiry + "&host=rr1---sn-test.googlevideo.com&id=" + wantRep.ID,
+						URL:  "https://rr1---sn-test.googlevideo.com/videoplayback?expire=" + expiry + "&id=" + wantRep.ID,
 						Kind: want.ContentType,
 					}
 					if res := tc.r.Resources[resourceIndex]; res != wantResource {

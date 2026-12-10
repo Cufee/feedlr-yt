@@ -15,9 +15,6 @@ jobs:
   service:
     uses: byvko-dev/.github/.github/workflows/build-image.yml@main
     with: {image: feedlr-yt}
-  companion:
-    uses: byvko-dev/.github/.github/workflows/build-image.yml@main
-    with: {image: feedlr-yt-companion, dockerfile: Dockerfile.companion}
   migrate:
     uses: byvko-dev/.github/.github/workflows/build-image.yml@main
     with: {image: feedlr-yt-migrate, dockerfile: Dockerfile.migrate}
