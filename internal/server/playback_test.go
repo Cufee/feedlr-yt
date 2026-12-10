@@ -32,6 +32,7 @@ func (f *fakePlayback) ResolveAudio(ctx context.Context, user, video string) pla
 	result.AudioOnly = true
 	return result
 }
+func (f *fakePlayback) Prefetch(string, string) {}
 func (f *fakePlayback) Manifest(user, session string) ([]byte, error) {
 	if user != "owner" {
 		return nil, playback.ErrForbidden

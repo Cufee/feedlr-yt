@@ -74,14 +74,18 @@ type Service struct {
 	resolveCount int
 	mediaCount   int
 	flight       singleflight.Group
-	extractions  chan struct{}
-	health       healthState
+	// extracted keeps each video's resolution while its URLs stay usable, so
+	// reopening a video or renewing a session skips yt-dlp and YouTube's
+	// available_at delay.
+	extracted   map[string]*resolved
+	extractions chan struct{}
+	health      healthState
 }
 
 func New(config Config) (*Service, error) {
 	// Each yt-dlp extraction runs Python and Deno for about 3 seconds and
 	// peaks near 300 MiB, so viewers share two at a time.
-	s := &Service{config: config, ytdlp: config.YTDLP, now: time.Now, sessions: map[string]*session{}, resolving: map[string]int{}, media: map[string]int{}, extractions: make(chan struct{}, 2)}
+	s := &Service{config: config, ytdlp: config.YTDLP, now: time.Now, sessions: map[string]*session{}, extracted: map[string]*resolved{}, resolving: map[string]int{}, media: map[string]int{}, extractions: make(chan struct{}, 2)}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	if config.HTTPClient != nil {
 		c := *config.HTTPClient
@@ -153,18 +157,7 @@ func (s *Service) resolve(ctx context.Context, userID, videoID string, audioOnly
 		return s.fallback("health_unavailable")
 	}
 	// Coalesce extraction, but create a different opaque session for each user.
-	ch := s.flight.DoChan(videoID, func() (any, error) {
-		// Detached, shared work remains bounded when a caller disconnects early.
-		select {
-		case s.extractions <- struct{}{}:
-		default:
-			return nil, ErrBusy
-		}
-		defer func() { <-s.extractions }()
-		work, cancel := context.WithTimeout(s.ctx, ResolveTimeout)
-		defer cancel()
-		return s.extract(work, videoID)
-	})
+	ch := s.flight.DoChan(videoID, func() (any, error) { return s.extractShared(videoID) })
 	var r *resolved
 	select {
 	case <-ctx.Done():
@@ -233,6 +226,53 @@ func (s *Service) resolve(ctx context.Context, userID, videoID string, audioOnly
 // ResolveTimeout bounds one resolution: yt-dlp extraction (about 3 to 5
 // seconds), googlevideo's available_at delay, and reading stream headers.
 const ResolveTimeout = 20 * time.Second
+
+// cacheMargin keeps a cached resolution only while a new session from it
+// still lasts long enough to be worth playing before renewal.
+const cacheMargin = 30 * time.Minute
+
+// Prefetch starts resolving a video for a signed-in viewer without creating a
+// session, so a following Resolve finds it cached or already in flight.
+func (s *Service) Prefetch(userID, videoID string) {
+	if userID == "" || s.config.ForceIframe || s.ytdlp == nil || !videoIDPattern.MatchString(videoID) {
+		return
+	}
+	go s.flight.DoChan(videoID, func() (any, error) { return s.extractShared(videoID) })
+}
+
+// extractShared returns the cached resolution or extracts one. Callers
+// coalesce it per video; detached, shared work remains bounded when a
+// caller disconnects early.
+func (s *Service) extractShared(videoID string) (any, error) {
+	s.mu.Lock()
+	cached := s.extracted[videoID]
+	s.mu.Unlock()
+	if cached != nil && cached.ExpiresAt.After(s.now().Add(cacheMargin)) {
+		return cached, nil
+	}
+	select {
+	case s.extractions <- struct{}{}:
+	default:
+		return nil, ErrBusy
+	}
+	defer func() { <-s.extractions }()
+	work, cancel := context.WithTimeout(s.ctx, ResolveTimeout)
+	defer cancel()
+	r, err := s.extract(work, videoID)
+	if err == nil {
+		s.mu.Lock()
+		for id, v := range s.extracted {
+			if !v.ExpiresAt.After(s.now().Add(cacheMargin)) {
+				delete(s.extracted, id)
+			}
+		}
+		if len(s.extracted) < 256 {
+			s.extracted[videoID] = r
+		}
+		s.mu.Unlock()
+	}
+	return r, err
+}
 
 // request fetches a signed googlevideo URL with the User-Agent it was issued for.
 func (s *Service) request(ctx context.Context, method, target, agent, byteRange string) (*http.Response, error) {
