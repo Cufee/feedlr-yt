@@ -79,8 +79,9 @@ type Service struct {
 }
 
 func New(config Config) (*Service, error) {
-	// Each yt-dlp extraction runs Python and Deno for a few seconds.
-	s := &Service{config: config, ytdlp: config.YTDLP, now: time.Now, sessions: map[string]*session{}, resolving: map[string]int{}, media: map[string]int{}, extractions: make(chan struct{}, 4)}
+	// Each yt-dlp extraction runs Python and Deno for about 3 seconds and
+	// peaks near 300 MiB, so viewers share two at a time.
+	s := &Service{config: config, ytdlp: config.YTDLP, now: time.Now, sessions: map[string]*session{}, resolving: map[string]int{}, media: map[string]int{}, extractions: make(chan struct{}, 2)}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	if config.HTTPClient != nil {
 		c := *config.HTTPClient
